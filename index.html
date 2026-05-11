@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Token Man - by Vicente</title>
+    <!-- PWA Meta Tags -->
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="theme-color" content="#000000">
+    <link rel="apple-touch-icon" href="https://cdn-icons-png.flaticon.com/512/566/566058.png">
+    
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/framer-motion@10.16.4/dist/framer-motion.js"></script>
+
+    <style>
+        body { margin: 0; background: black; overflow: hidden; font-family: 'Courier New', Courier, monospace; }
+        canvas { touch-action: none; image-rendering: pixelated; background: #000; display: block; margin: 0 auto; }
+        * { -webkit-tap-highlight-color: transparent; outline: none; user-select: none; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useMemo } = React;
+        const { motion, AnimatePresence } = window.Motion;
+
+        const TILE_SIZE = 24; 
+        const PLAYER_SPEED = 2; 
+        const BASE_GHOST_SPEED = 1.5;
+        const VULNERABLE_DURATION = 300; // 5 segundos a 60fps
+        const INVINCIBLE_DURATION = 120;
+
+        const MAZE_L1 = [
+            [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+            [1,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,1],
+            [1,0,1,1,0,1,1,1,0,1,0,1,1,1,0,1,1,0,1],
+            [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+            [1,0,1,1,0,1,0,1,1,1,1,1,0,1,0,1,1,0,1],
+            [1,0,0,0,0,1,0,0,0,1,0,0,0,1,0,0,0,0,1],
+            [1,1,1,1,0,1,1,1,2,1,2,1,1,1,0,1,1,1,1],
+            [2,2,2,1,0,1,2,2,2,2,2,2,2,1,0,1,2,2,2],
+            [1,1,1,1,0,1,2,1,1,4,1,1,2,1,0,1,1,1,1],
+            [5,2,2,2,0,2,2,1,2,2,2,1,2,2,0,2,2,2,5], 
+            [1,1,1,1,0,1,2,1,1,1,1,1,2,1,0,1,1,1,1],
+            [2,2,2,1,0,1,2,2,2,2,2,2,2,1,0,1,2,2,2],
+            [1,1,1,1,0,1,2,1,1,1,1,1,2,1,0,1,1,1,1],
+            [1,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,1],
+            [1,0,1,1,0,1,1,1,0,1,0,1,1,1,0,1,1,0,1],
+            [1,0,0,1,0,0,0,0,0,2,0,0,0,0,0,1,0,0,1],
+            [1,1,0,1,0,1,0,1,1,1,1,1,0,1,0,1,0,1,1],
+            [1,0,0,0,0,1,0,0,0,1,0,0,0,1,0,0,0,0,1],
+            [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
+        ];
+
+        const playSound = (type, enabled) => {
+            if (!enabled) return;
+            try {
+                const ctx = new (window.AudioContext || window.webkitAudioContext)();
+                const o = ctx.createOscillator();
+                const g = ctx.createGain();
+                o.connect(g);
+                g.connect(ctx.destination);
+                const n = ctx.currentTime;
+
+                switch(type) {
+                    case 'pellet':
+                        o.type = 'sine';
+                        o.frequency.setValueAtTime(600, n);
+                        o.frequency.exponentialRampToValueAtTime(100, n + 0.1);
+                        g.gain.setValueAtTime(0.05, n);
+                        g.gain.exponentialRampToValueAtTime(0.001, n + 0.1);
+                        o.start(); o.stop(n + 0.1);
+                        break;
+                    case 'powerup':
+                        o.type = 'square';
+                        o.frequency.setValueAtTime(200, n);
+                        o.frequency.exponentialRampToValueAtTime(800, n + 0.3);
+                        g.gain.setValueAtTime(0.07, n);
+                        o.start(); o.stop(n + 0.3);
+                        break;
+                    case 'ghost':
+                        o.type = 'triangle';
+                        o.frequency.setValueAtTime(800, n);
+                        o.frequency.setValueAtTime(1200, n + 0.05);
+                        g.gain.setValueAtTime(0.08, n);
+                        o.start(); o.stop(n + 0.1);
+                        break;
+                    case 'death':
+                        o.type = 'sawtooth';
+                        o.frequency.setValueAtTime(400, n);
+                        o.frequency.linearRampToValueAtTime(50, n + 0.5);
+                        g.gain.setValueAtTime(0.15, n);
+                        g.gain.linearRampToValueAtTime(0.001, n + 0.5);
+                        o.start(); o.stop(n + 0.5);
+                        break;
+                    case 'start':
+                        o.type = 'square';
+                        o.frequency.setValueAtTime(150, n);
+                        o.frequency.setValueAtTime(300, n + 0.1);
+                        o.frequency.setValueAtTime(450, n + 0.2);
+                        g.gain.setValueAtTime(0.07, n);
+                        o.start(); o.stop(n + 0.4);
+                        break;
+                }
+            } catch(e) {}
+        };
+
+        const App = () => {
+            const [status, setStatus] = useState('START');
+            const [score, setScore] = useState(0);
+            const [level, setLevel] = useState(1);
+            const [lives, setLives] = useState(3);
+            const [sound, setSound] = useState(true);
+            const [displayVulnerable, setDisplayVulnerable] = useState(false);
+
+            const soundRef = useRef(true);
+            useEffect(() => { soundRef.current = sound; }, [sound]);
+
+            const canvasRef = useRef(null);
+            const frameCount = useRef(0);
+            const vTimerRef = useRef(0);
+            
+            const player = useRef({ x: 9*TILE_SIZE, y: 15*TILE_SIZE, dir: null, nextDir: null, inv: 0 });
+            const ghosts = useRef([
+                { x: 9*TILE_SIZE, y: 8*TILE_SIZE, dir: 'UP', spawnX: 9, spawnY: 8 },
+                { x: 9*TILE_SIZE, y: 8*TILE_SIZE, dir: 'LEFT', spawnX: 9, spawnY: 8 },
+                { x: 9*TILE_SIZE, y: 8*TILE_SIZE, dir: 'RIGHT', spawnX: 9, spawnY: 8 },
+                { x: 9*TILE_SIZE, y: 8*TILE_SIZE, dir: 'DOWN', spawnX: 9, spawnY: 8 },
+            ]);
+
+            const pelletsRef = useRef([]);
+            const superPRef = useRef([]);
+
+            const isWall = (x, y) => {
+                const c = Math.floor(x / TILE_SIZE);
+                const r = Math.floor(y / TILE_SIZE);
+                if (r === 9 && (c < 0 || c > 18)) return false; 
+                if (r < 0 || r >= 19 || c < 0 || c >= 19) return true;
+                return MAZE_L1[r][c] === 1;
+            };
+
+            const canMove = (x, y, dir, s) => {
+                let nx = x, ny = y;
+                if (dir === 'UP') ny -= s; else if (dir === 'DOWN') ny += s;
+                else if (dir === 'LEFT') nx -= s; else if (dir === 'RIGHT') nx += s;
+                const m = 4;
+                const corners = [[nx+m, ny+m], [nx+TILE_SIZE-m, ny+m], [nx+m, ny+TILE_SIZE-m], [nx+TILE_SIZE-m, ny+TILE_SIZE-m]];
+                return corners.every(([cx, cy]) => !isWall(cx, cy));
+            };
+
+            const initLevel = () => {
+                pelletsRef.current = MAZE_L1.map(row => row.map(c => c === 0));
+                superPRef.current = MAZE_L1.map((row, r) => row.map((cell, c) => 
+                    [[1,1], [1,17], [17,1], [17,17]].some(([cr, cc]) => cr === r && cc === c)
+                ));
+                player.current = { x: 9*TILE_SIZE, y: 15*TILE_SIZE, dir: null, nextDir: null, inv: 60 };
+                ghosts.current.forEach((g, i) => {
+                    g.x = 9*TILE_SIZE;
+                    g.y = 8*TILE_SIZE;
+                    g.dir = ['UP', 'LEFT', 'RIGHT', 'DOWN'][i];
+                });
+                vTimerRef.current = 0;
+                setDisplayVulnerable(false);
+            };
+
+            useEffect(() => {
+                initLevel();
+            }, [level, status === 'START']);
+
+            const update = () => {
+                if (status !== 'PLAYING') return;
+                
+                if (vTimerRef.current > 0) {
+                    vTimerRef.current--;
+                    if (vTimerRef.current === 0) setDisplayVulnerable(false);
+                }
+                if (player.current.inv > 0) player.current.inv--;
+
+                const p = player.current;
+                const snap = 8;
+                const mazeW = 19 * TILE_SIZE;
+
+                // --- JUGADOR ---
+                if (p.nextDir) {
+                    const centerX = Math.round(p.x / TILE_SIZE) * TILE_SIZE;
+                    const centerY = Math.round(p.y / TILE_SIZE) * TILE_SIZE;
+                    if (Math.abs(p.x - centerX) < snap && Math.abs(p.y - centerY) < snap) {
+                        if (canMove(centerX, centerY, p.nextDir, PLAYER_SPEED)) {
+                            p.x = centerX; p.y = centerY;
+                            p.dir = p.nextDir; p.nextDir = null;
+                        }
+                    }
+                }
+                if (p.dir) {
+                    if (canMove(p.x, p.y, p.dir, PLAYER_SPEED)) {
+                        if (p.dir === 'UP') p.y -= PLAYER_SPEED; else if (p.dir === 'DOWN') p.y += PLAYER_SPEED;
+                        else if (p.dir === 'LEFT') p.x -= PLAYER_SPEED; else if (p.dir === 'RIGHT') p.x += PLAYER_SPEED;
+                    } else { p.dir = null; }
+                }
+
+                if (p.x < -TILE_SIZE/2) p.x = mazeW - TILE_SIZE/2;
+                if (p.x > mazeW - TILE_SIZE/2) p.x = -TILE_SIZE/2;
+
+                const gridX = Math.round(p.x / TILE_SIZE);
+                const gridY = Math.round(p.y / TILE_SIZE);
+                
+                if (pelletsRef.current[gridY]?.[gridX]) {
+                    pelletsRef.current[gridY][gridX] = false;
+                    setScore(s => s + 10);
+                    playSound('pellet', soundRef.current);
+                }
+                if (superPRef.current[gridY]?.[gridX]) {
+                    superPRef.current[gridY][gridX] = false;
+                    setScore(s => s + 50);
+                    vTimerRef.current = VULNERABLE_DURATION;
+                    setDisplayVulnerable(true);
+                    playSound('powerup', soundRef.current);
+                }
+
+                // --- FANTASMAS ---
+                ghosts.current.forEach(g => {
+                    const isVuln = vTimerRef.current > 0;
+                    const s = isVuln ? BASE_GHOST_SPEED * 2.0 : BASE_GHOST_SPEED;
+                    
+                    const gCX = Math.round(g.x / TILE_SIZE) * TILE_SIZE;
+                    const gCY = Math.round(g.y / TILE_SIZE) * TILE_SIZE;
+
+                    if (Math.abs(g.x - gCX) < s && Math.abs(g.y - gCY) < s) {
+                        const available = ['UP', 'DOWN', 'LEFT', 'RIGHT'].filter(d => canMove(gCX, gCY, d, TILE_SIZE));
+                        const opposite = {UP:'DOWN',DOWN:'UP',LEFT:'RIGHT',RIGHT:'LEFT'}[g.dir];
+                        const choices = available.filter(d => d !== opposite);
+                        const finalPool = choices.length > 0 ? choices : available;
+                        
+                        if (!g.dir || choices.length > 0 || !canMove(g.x, g.y, g.dir, s)) {
+                            g.x = gCX; g.y = gCY; 
+                            g.dir = finalPool[Math.floor(Math.random() * finalPool.length)];
+                        }
+                    }
+
+                    if (g.dir === 'UP') g.y -= s; 
+                    else if (g.dir === 'DOWN') g.y += s;
+                    else if (g.dir === 'LEFT') g.x -= s; 
+                    else if (g.dir === 'RIGHT') g.x += s;
+
+                    if (g.x < -TILE_SIZE / 2) g.x = mazeW - TILE_SIZE / 2;
+                    if (g.x > mazeW / 2 + mazeW/2) g.x = -TILE_SIZE / 2;
+
+                    const dist = Math.hypot(g.x - p.x, g.y - p.y);
+                    if (dist < TILE_SIZE * 0.8) {
+                        if (isVuln) { 
+                            g.x = 9*TILE_SIZE; g.y = 8*TILE_SIZE; g.dir = null;
+                            setScore(s => s + 200); 
+                            playSound('ghost', soundRef.current);
+                        } else if (p.inv <= 0) {
+                            playSound('death', soundRef.current);
+                            setLives(l => {
+                                if (l <= 1) { setStatus('GAMEOVER'); return 0; }
+                                p.x = 9*TILE_SIZE; p.y = 15*TILE_SIZE; p.dir = null; p.inv = INVINCIBLE_DURATION;
+                                return l - 1;
+                            });
+                        }
+                    }
+                });
+
+                if (frameCount.current % 60 === 0) {
+                    if (pelletsRef.current.flat().filter(x => x).length === 0) setLevel(l => l + 1);
+                }
+                frameCount.current++;
+            };
+
+            const draw = (ctx) => {
+                const pObj = player.current;
+                const isVuln = vTimerRef.current > 0;
+                ctx.fillStyle = '#000'; ctx.fillRect(0,0,ctx.canvas.width, ctx.canvas.height);
+                
+                ctx.strokeStyle = '#0044ff'; ctx.lineWidth = 1;
+                MAZE_L1.forEach((row, r) => row.forEach((cell, c) => {
+                    if (cell === 1) {
+                        const x = c*TILE_SIZE, y = r*TILE_SIZE;
+                        if (!MAZE_L1[r-1]?.[c] || MAZE_L1[r-1][c] !== 1) { ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x+TILE_SIZE,y); ctx.stroke(); }
+                        if (!MAZE_L1[r+1]?.[c] || MAZE_L1[r+1][c] !== 1) { ctx.beginPath(); ctx.moveTo(x,y+TILE_SIZE); ctx.lineTo(x+TILE_SIZE,y+TILE_SIZE); ctx.stroke(); }
+                        if (MAZE_L1[r][c-1] !== 1) { ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x,y+TILE_SIZE); ctx.stroke(); }
+                        if (MAZE_L1[r][c+1] !== 1) { ctx.beginPath(); ctx.moveTo(x+TILE_SIZE,y); ctx.lineTo(x+TILE_SIZE,y+TILE_SIZE); ctx.stroke(); }
+                    }
+                }));
+                
+                pelletsRef.current.forEach((row, r) => row.forEach((pv, c) => {
+                    if(pv) { ctx.fillStyle='#ffff00'; ctx.font='bold 18px monospace'; ctx.fillText('*', c*TILE_SIZE+7, r*TILE_SIZE+19); }
+                }));
+                
+                superPRef.current.forEach((row, r) => row.forEach((sv, c) => {
+                    if(sv && Math.floor(frameCount.current/30)%2===0) { 
+                        ctx.fillStyle='#00ff00'; ctx.font='bold 26px monospace'; ctx.fillText('$', c*TILE_SIZE+4, r*TILE_SIZE+22); 
+                    }
+                }));
+                
+                if (pObj.inv <= 0 || Math.floor(frameCount.current/5)%2===0) {
+                    ctx.fillStyle = '#00f2ff'; ctx.font = 'bold 16px monospace'; ctx.fillText('Ai', pObj.x+4, pObj.y+17);
+                }
+
+                ghosts.current.forEach(g => {
+                    const isW = isVuln && Math.floor(frameCount.current/8)%2===0;
+                    const color = isVuln ? (isW ? '#fff' : '#00b') : '#eb8a60';
+                    const s = TILE_SIZE / 20;
+                    const pixels = ["                    ", "    XXXXXXXXXXXX    ", "    XXXXXXXXXXXX    ", "    XXXNXXXXNXXX    ", "    XXXNXXXXNXXX    ", "    XXXXXXXXXXXX    ", "XXXXXXXXXXXXXXXXXXXX", "XXXXXXXXXXXXXXXXXXXX", "    XXXXXXXXXXXX    ", "    XXXXXXXXXXXX    ", "    XXXXXXXXXXXX    ", "    XX  XX  XX  XX  ", "    XX  XX  XX  XX  "];
+                    pixels.forEach((row, ri) => {
+                        for(let ci=0; ci<row.length; ci++) {
+                            if(row[ci]==='X') { ctx.fillStyle=color; ctx.fillRect(g.x+ci*s, g.y+ri*s, s+0.1, s+0.1); }
+                            else if(row[ci]==='N') { ctx.fillStyle='#000'; ctx.fillRect(g.x+ci*s, g.y+ri*s, s+0.1, s+0.1); }
+                        }
+                    });
+                });
+            };
+
+            useEffect(() => {
+                const ctx = canvasRef.current?.getContext('2d');
+                if (!ctx) return;
+                let rid;
+                const loop = () => { update(); draw(ctx); rid = requestAnimationFrame(loop); };
+                rid = requestAnimationFrame(loop);
+                return () => cancelAnimationFrame(rid);
+            }, [status, level]);
+
+            useEffect(() => {
+                const hk = (e) => {
+                    const map = { ArrowUp:'UP', ArrowDown:'DOWN', ArrowLeft:'LEFT', ArrowRight:'RIGHT' };
+                    if (map[e.key]) player.current.nextDir = map[e.key];
+                };
+                window.addEventListener('keydown', hk); return () => window.removeEventListener('keydown', hk);
+            }, []);
+
+            return (
+                <div className="flex flex-col items-center justify-center min-h-screen bg-black text-white p-4">
+                    <div className="text-center mb-2">
+                        <h1 className="text-4xl font-black text-blue-600 drop-shadow-[0_0_8px_blue] tracking-tighter uppercase leading-none">TOKEN MAN</h1>
+                        <p className="text-[10px] text-blue-400 uppercase tracking-widest leading-none">cuida tus tokens</p>
+                    </div>
+
+                    <div className="flex justify-between w-full max-w-[460px] mb-2 px-2 text-[10px] font-bold uppercase">
+                        <span>LEVEL {level}</span>
+                        <span>SCORE {score.toString().padStart(4, '0')}</span>
+                        <div className="flex gap-1">{Array.from({length:lives}).map((_,i)=><span key={i} className="text-cyan-400 text-[12px]">Ai</span>)}</div>
+                    </div>
+
+                    <div className="relative border-4 border-blue-900 p-1 rounded bg-black shadow-[0_0_20px_rgba(0,68,255,0.2)]">
+                        <canvas ref={canvasRef} width={19*TILE_SIZE} height={19*TILE_SIZE} />
+                        <AnimatePresence>
+                            {status === 'START' && (
+                                <motion.div initial={{opacity:0}} animate={{opacity:1}} exit={{opacity:0}} className="absolute inset-0 bg-black/90 flex flex-col items-center justify-center z-50 rounded">
+                                    <button onClick={() => { playSound('start', soundRef.current); setStatus('PLAYING'); }} className="px-12 py-4 bg-blue-700 text-white font-black rounded-xl shadow-[0_4px_0_darkblue] active:translate-y-1 mb-6 uppercase tracking-widest">COMENZAR</button>
+                                </motion.div>
+                            )}
+                            {status === 'GAMEOVER' && (
+                                <motion.div initial={{scale:0.8, opacity:0}} animate={{scale:1, opacity:1}} className="absolute inset-0 bg-black/95 flex flex-col items-center justify-center z-[100] border-4 border-red-900 rounded p-6 text-center">
+                                    <h2 className="text-red-600 text-5xl font-black mb-2 tracking-tighter uppercase leading-none">SIN TOKENS</h2>
+                                    <p className="text-white text-xl mb-6 uppercase tracking-widest leading-none">Score: {score}</p>
+                                    <button onClick={() => { playSound('start', soundRef.current); window.location.reload(); }} className="w-full py-4 bg-red-700 text-white font-black rounded-xl shadow-[0_4px_0_#450a0a] active:translate-y-1 uppercase font-mono tracking-widest">REINTENTAR</button>
+                                </motion.div>
+                            )}
+                        </AnimatePresence>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-3 mt-6 md:hidden">
+                        <div/> <button onPointerDown={() => player.current.nextDir='UP'} className="w-14 h-14 bg-gray-900 border border-blue-800 rounded-xl flex items-center justify-center text-blue-400 text-2xl active:bg-blue-900 shadow-inner">▲</button> <div/>
+                        <button onPointerDown={() => player.current.nextDir='LEFT'} className="w-14 h-14 bg-gray-900 border border-blue-800 rounded-xl flex items-center justify-center text-blue-400 text-2xl active:bg-blue-900 shadow-inner">◀</button>
+                        <button onPointerDown={() => player.current.nextDir='DOWN'} className="w-14 h-14 bg-gray-900 border border-blue-800 rounded-xl flex items-center justify-center text-blue-400 text-2xl active:bg-blue-900 shadow-inner">▼</button>
+                        <button onPointerDown={() => player.current.nextDir='RIGHT'} className="w-14 h-14 bg-gray-900 border border-blue-800 rounded-xl flex items-center justify-center text-blue-400 text-2xl active:bg-blue-900 shadow-inner">▶</button>
+                    </div>
+
+                    <div className="mt-6 flex gap-6 items-center">
+                        <button onClick={() => setSound(!sound)} className={`p-3 rounded-full text-xl transition-all ${sound ? 'bg-blue-900 text-white' : 'bg-gray-800 text-gray-500'}`}>
+                            {sound ? '🔊' : '🔇'}
+                        </button>
+                        <button onClick={() => window.location.reload()} className="p-3 bg-gray-900 rounded-full text-xl text-red-500 opacity-80">↺</button>
+                        <p className="text-[11px] italic text-gray-500 font-serif">by Vicente</p>
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                const swCode = `self.addEventListener('fetch', (e) => {});`;
+                const blob = new Blob([swCode], { type: 'text/javascript' });
+                const swUrl = URL.createObjectURL(blob);
+                navigator.serviceWorker.register(swUrl).catch(() => {});
+            });
+        }
+    </script>
+</body>
+</html>
